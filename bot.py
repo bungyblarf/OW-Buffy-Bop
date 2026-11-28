@@ -1,8 +1,7 @@
 import os, json, urllib.request
 import xml.etree.ElementTree as ET
 
-FEED = "https://store.steampowered.com/feeds/news/app/2357570/"
-STATE = "last_seen.txt"
+FEED = "https://store.steampowered.com/feeds/news/app/2357570/"STATE = "last_seen.txt"
 HOOK = os.environ["DISCORD_WEBHOOK_URL"]
 
 def get(url, data=None, headers=None):
