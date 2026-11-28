@@ -1,17 +1,13 @@
-import os, re, html, json, datetime, urllib.request, urllib.error
+import os, re, html, json, datetime, urllib.request
 
 HOOK = os.environ["DISCORD_WEBHOOK_URL"]
 STATE = "last_patch.txt"
 BASE = "https://overwatch.blizzard.com/en-us/news/patch-notes/live/{y}/{m:02d}/"
 
-TITLE = re.compile(
-    r"^Overwatch 2 Retail Patch Notes.*[-–]\s*([A-Z][a-z]+ \d{1,2}, \d{4})$"
-)
-END = re.compile(
-    r"^(General|Stadium|Bug Fixes|Map|Core Map|Workshop|Story|Game Mode|"
-    r"Mode|Competitive|Arcade|Hero Progression|Top of post)",
-    re.I,
-)
+HEAD = re.compile(r"^#(\d)#(.*)$")
+TITLE = re.compile(r"Patch Notes.*[-–]\s*([A-Z][a-z]+ \d{1,2}, \d{4})\s*$")
+DATE_LINE = re.compile(r"^[A-Z][a-z]+\.? \d{1,2}, \d{4}$")
+ROLES = {"tank", "damage", "support"}
 
 def fetch(url, data=None, headers=None):
     h = {"User-Agent": "Mozilla/5.0 (ow-bot)"}
@@ -22,21 +18,32 @@ def fetch(url, data=None, headers=None):
 def page_lines(url):
     try:
         raw = fetch(url).decode("utf-8", "ignore")
-    except urllib.error.HTTPError:
+    except Exception as e:
+        print("fetch failed:", url, e)
         return []
     raw = re.sub(r"(?is)<(script|style).*?</\1>", "", raw)
-    raw = re.sub(r"(?i)<br\s*/?>|</(p|div|li|h[1-6]|section|ul)>", "\n", raw)
+
+    def head(m):
+        t = html.unescape(re.sub(r"<[^>]+>", "", m.group(2)))
+        t = re.sub(r"\s+", " ", t).strip()
+        return f"\n#{m.group(1)}#{t}\n" if t else "\n"
+
+    raw = re.sub(r"(?is)<h([1-6])[^>]*>(.*?)</h\1>", head, raw)
+    raw = re.sub(r"(?i)<br\s*/?>|</(p|div|li|section|ul)>", "\n", raw)
     text = html.unescape(re.sub(r"<[^>]+>", "", raw))
-    return [l.strip() for l in text.splitlines() if l.strip()]
+    lines = [re.sub(r"\s+", " ", l).strip() for l in text.splitlines()]
+    print(url, "->", len(lines), "lines")
+    return [l for l in lines if l]
 
 def split_patches(lines):
     out, date, body = [], None, []
     for l in lines:
-        m = TITLE.match(l)
-        if m:
+        m = HEAD.match(l)
+        t = TITLE.search(m.group(2)) if m else None
+        if t:
             if date:
                 out.append((date, body))
-            date, body = m.group(1), []
+            date, body = t.group(1), []
         elif date:
             body.append(l)
     if date:
@@ -44,38 +51,58 @@ def split_patches(lines):
     return out
 
 def hero_section(body):
-    start = next((i for i, l in enumerate(body) if l.lower().startswith("hero updates")), None)
-    if start is None:
-        return ""
-    lines = []
-    for l in body[start + 1:]:
-        if END.match(l):
-            break
-        if not lines or lines[-1] != l:
-            lines.append(l)
-    out = []
-    for l in lines:
-        short = len(l) < 25 and not l.startswith(("•", "-")) and not l.endswith(".")
-        out.append(f"**{l}**" if short else l)
+    mode, out, prev, seen = None, [], "", set()
+    for l in body:
+        m = HEAD.match(l)
+        if m:
+            lvl, name = int(m.group(1)), m.group(2).strip()
+            low = name.lower()
+            if lvl >= 5 and mode == "hero":
+                out.append(f"**{name}**")
+            elif low.startswith("stadium"):
+                mode = "skip"
+            elif low.startswith("hero updates") or "hero changes" in low:
+                mode = "hero"
+                out.append(f"__**{name}**__")
+            elif low in ROLES:
+                if mode != "skip":
+                    mode = "hero"
+                    out.append(f"__**{name}**__")
+            else:
+                mode = None
+            prev = ""
+            continue
+        if mode != "hero" or l == "Top of post" or DATE_LINE.match(l):
+            continue
+        if (prev, l) in seen:
+            continue
+        seen.add((prev, l))
+        prev = l
+        out.append(l)
     return "\n".join(out)
 
+def when(d):
+    try:
+        return datetime.datetime.strptime(d, "%B %d, %Y")
+    except ValueError:
+        return datetime.datetime.min
+
 today = datetime.date.today()
-prev = today.replace(day=1) - datetime.timedelta(days=1)
+prev_month = today.replace(day=1) - datetime.timedelta(days=1)
 
 patches = {}
-for d in (prev, today):
+for d in (prev_month, today):
     url = BASE.format(y=d.year, m=d.month)
     for date, body in split_patches(page_lines(url)):
         if date not in patches or len(body) > len(patches[date][0]):
             patches[date] = (body, url)
 
-print(f"Found {len(patches)} patches")
+print("Patches found:", sorted(patches, key=when))
+if not patches:
+    raise SystemExit("No patches found - not touching state file")
 
-first_run = not os.path.exists(STATE)
+first_run = not os.path.exists(STATE) or not open(STATE).read().strip()
 seen = set() if first_run else set(open(STATE).read().split("|"))
-
-def when(date):
-    return datetime.datetime.strptime(date, "%B %d, %Y")
 
 if not first_run:
     for date in sorted(patches, key=when):
@@ -97,4 +124,4 @@ if not first_run:
         fetch(HOOK, json.dumps(payload).encode(),
               {"Content-Type": "application/json"})
 
-open(STATE, "w").write("|".join(sorted(set(patches) | seen)))
+open(STATE, "w").write("|".join(sorted(set(patches) | seen, key=when)))
