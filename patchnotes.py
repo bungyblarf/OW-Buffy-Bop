@@ -7,7 +7,7 @@ HOOK = os.environ["DISCORD_WEBHOOK_URL"]
 PATCH_STATE = "last_patch.txt"
 BASE = "https://overwatch.blizzard.com/en-us/news/patch-notes/live/{y}/{m:02d}/"
 YT_HANDLE = "playoverwatch"
-YT_CHANNEL_ID = ""  # optional: paste the UC... channel ID here to skip the lookup
+YT_CHANNEL_ID = "1575944649452036226"
 YT_STATE = "last_youtube.json"
 
 HEAD = re.compile(r"^#(\d)#(.*)$")
